@@ -7,7 +7,7 @@ import json
 from collections.abc import AsyncIterator
 
 from app.core.config import (
-    GEMINI_API_KEY,
+    MODEL_API_KEY,
     PRIMARY_MODEL,
     FALLBACK_MODEL,
     BASE_URL,
@@ -15,10 +15,10 @@ from app.core.config import (
 
 logger = logging.getLogger(__name__)
 
-HEADERS = {"x-goog-api-key": GEMINI_API_KEY or ""}
+HEADERS = {"x-goog-api-key": MODEL_API_KEY or ""}
 
 async def check_llm() -> bool:
-    if not GEMINI_API_KEY:
+    if not MODEL_API_KEY:
         return False
 
     try:
