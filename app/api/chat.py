@@ -11,30 +11,32 @@ from app.services.agent import run_agent, run_agent_stream
 
 router = APIRouter()
 
+_GENERIC_ERROR = "Sorry, something went wrong while answering. Please try again."
+
 
 @router.post("/")
 async def chat(request: ChatRequest):
     try:
-        result = await run_agent(request.message)
+        result = await run_agent(request.message, request.session_id)
         return JSONResponse(content=jsonable_encoder(result))
 
-    except Exception as e:
-        traceback.print_exc()
-        return JSONResponse(status_code=500, content={"type": "error", "content": f"Agent error: {str(e)}"})
+    except Exception:
+        traceback.print_exc()  # details stay in the server log
+        return JSONResponse(status_code=500, content={"type": "error", "content": _GENERIC_ERROR})
 
 @router.post("/stream")
 async def chat_stream(request: ChatRequest):
     async def event_generator():
         try:
-            async for event in run_agent_stream(request.message):
+            async for event in run_agent_stream(request.message, request.session_id):
                 yield f"event: {event['type']}\n"
                 yield f"data: {json.dumps(jsonable_encoder(event), ensure_ascii=False)}\n\n"
         except asyncio.CancelledError:
             raise
-        except Exception as exc:
-            traceback.print_exc()
+        except Exception:
+            traceback.print_exc()  # details stay in the server log
             yield "event: error\n"
-            yield f"data: {json.dumps({'type': 'error', 'content': f'Agent error: {exc}'})}\n\n"
+            yield f"data: {json.dumps({'type': 'error', 'content': _GENERIC_ERROR})}\n\n"
 
     return StreamingResponse(
         event_generator(),

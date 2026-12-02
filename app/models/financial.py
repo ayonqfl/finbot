@@ -10,6 +10,7 @@ from typing import Optional
 
 class ChatRequest(BaseModel):
     message: str
+    session_id: Optional[str] = None   # lets follow-ups ("and its 1 year trend?") reuse the last symbol
 
 
 class ChatResponse(BaseModel):

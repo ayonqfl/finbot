@@ -64,6 +64,17 @@ function sendMessage() {
   startSSEChat(text);
 }
 
+/* Per-tab conversation id so follow-up questions can refer to the previous stock */
+function getSessionId() {
+  let id = sessionStorage.getItem('finbot_session_id');
+  if (!id) {
+    id = (window.crypto && crypto.randomUUID) ? crypto.randomUUID()
+      : Date.now().toString(36) + Math.random().toString(36).slice(2);
+    sessionStorage.setItem('finbot_session_id', id);
+  }
+  return id;
+}
+
 async function startSSEChat(text) {
   const statusBubble = createProgressBubble();
   let streamedBubble = null;
@@ -74,7 +85,7 @@ async function startSSEChat(text) {
     const response = await fetch('/chat/stream', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ message: text })
+      body: JSON.stringify({ message: text, session_id: getSessionId() })
     });
 
     if (!response.ok) {
@@ -186,9 +197,11 @@ function replaceProgressBubble(bubble, text, type = '') {
 function updateSSEStatus(bubble, status) {
   const labels = {
     thinking: 'Thinking...',
-    extracting_symbol: 'Finding...',
-    generating_sql: 'Generating...',
-    executing_query: 'Running...',
+    extracting_symbol: 'Understanding question...',
+    fetching_data: 'Fetching market data...',
+    generating_sql: 'Writing query...',
+    executing_query: 'Running query...',
+    analyzing: 'Analyzing...',
     completed: ''
   };
   const label = labels[status];
@@ -406,6 +419,8 @@ function escapeHtml(str) {
 }
 
 /* Rich markdown → HTML (tables, headers, bold, italic, code, lists) */
+/* Positive/negative colouring arrives from the server as <span style="color:…"> in the
+   streamed HTML (app/market/colorize.py); it is rendered as-is here. */
 function formatMarkdown(text) {
   if (!text) return '';
   let str = String(text);

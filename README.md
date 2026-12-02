@@ -158,13 +158,48 @@ Open [http://localhost:8000](http://localhost:8000). Generated reports are store
 | Method | Endpoint | Description |
 |---|---|---|
 | `GET` | `/` | Serves the frontend web interface (`index.html`) |
-| `GET` | `/health` | Healthcheck verifying DB and Ollama connection status |
-| `POST` | `/chat/` | Sends user query to the AI agent and returns response |
+| `GET` | `/health` | Status of all four databases and the LLM endpoint |
+| `GET` | `/schema?db=financial\|market` | Live schema of a database |
+| `POST` | `/chat/` | Sends user query to the AI agent and returns response (`{"message", "session_id"}`) |
+| `POST` | `/chat/stream` | Same, as Server-Sent Events (status / chunk / response) |
 | `GET` | `/export/` | Downloads generated report (`?symbol=PTL&data_type=dividend_history&fmt=pdf`) |
 
 ---
 
+## 📈 Market Data Engine (v2)
+
+Market questions no longer depend on LLM-written SQL. They follow the OMS project's own data conventions:
+
+1. **Router** ([app/market/router.py](app/market/router.py)) maps the question to a tool without an LLM call: symbols, company names ("square pharma"), sectors, indices, top-N, periods ("this week", "November 2026", date ranges) and exchange (DSE/CSE).
+2. **Tools** ([app/market/tools.py](app/market/tools.py), [app/market/data.py](app/market/data.py)) run hand-written, read-only SQL:
+   - **Today = live tables:** `<x>_md_ltp` (prices, breadth, movers, sectors), `<x>_md_index` and `<x>_market_health` (market turnover). The OMS clears these before each trading day, so they hold exactly today's session;
+   - **52-week and weekly/monthly ranges and changes** come from `<x>_md_statistics`;
+   - **past sessions** ("yesterday", a date, a period) use `<x>_chart_eod`, with turnover still taken from `<x>_market_health`;
+   - always the **PUBLIC board** for symbol-level figures (each symbol has one row per board: PUBLIC, BLOCK, BUYIN…);
+   - "traded" means volume > 0, matching DSE's "issues traded";
+   - **symbol / index charts:** the recent ~1 year from `marketdb.<x>_chart_eod` / `<x>_index_eod` (the OMS keeps one year there), everything older from `chartdb` (`eod_<ticker>_<board>`, `eod_<index>_index`, filtered by exchange). Minute charts come from `tick_chartdb` (`tick_<ticker>_<board>`). Single-day bad prints are removed and reported;
+   - **market-wide history** (all stocks for a past day or period) is limited to the year kept in marketdb; older requests get a clear message.
+3. **Analytics** ([app/market/analytics.py](app/market/analytics.py)): returns, 52-week range, SMA 20/50/200, RSI-14, volatility, drawdown and VWAP are computed in Python.
+4. **LLM** writes only a short commentary from pre-formatted facts at temperature 0.1. Numbers it uses are checked against the facts, and a warning is added if they don't match.
+
+Tools: market overview · gainers/losers/turnover/volume/trades (single session or period) · 52-week high/low scanner · sector performance · index trend · stock snapshot · price history & technicals · intraday (1-minute) · comparison · period market activity · news · market status.
+
+Everything else (EPS, dividends, shareholding, financial statements, screens) goes to the SQL generator ([app/core/query_generator.py](app/core/query_generator.py)). It uses a whitelisted schema, notes on how each column is stored (e.g. `DDMMYYYY` text dates), worked examples, and a read-only, timed, row-capped execution.
+
+---
+
 ## 💬 Example Queries
+
+| Intent | Query Example |
+|---|---|
+| **Market overview** | *"How is the market today?"*, *"market overview yesterday"*, *"CSE market overview"* |
+| **Movers** | *"top 10 gainers"*, *"biggest losers in banks"*, *"A category losers"*, *"top gainers this week"* |
+| **Period activity** | *"average daily turnover in November 2026"*, *"market performance this month"* |
+| **Sectors** | *"sector performance"*, *"pharma sector"* |
+| **Index** | *"DSEX trend last 3 months"*, *"DS30"* |
+| **Stock** | *"GP"*, *"SQURPHARMA 6 month performance"*, *"BATBC intraday"*, *"compare GP and ROBI"* |
+| **Follow-up** | *"GP"* → *"and its 1 year trend?"* |
+| **News / status** | *"latest news on BEXIMCO"*, *"is the market open?"*, *"stocks near 52 week high"* |
 
 | Intent | Query Example | Bot Response |
 |---|---|---|
