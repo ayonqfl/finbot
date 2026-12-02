@@ -236,6 +236,35 @@ def extract_symbols(text: str, exchange: str = "DSE") -> list[str]:
     return found
 
 
+_NOT_TICKERS = {"DSE", "CSE", "EPS", "NAV", "AGM", "BBO", "LTP", "YCP", "TTM", "IPO", "RSI", "SMA", "PDF", "CSV",
+                "BUY", "SELL", "TODAY", "SHOW", "WHAT", "GIVE", "LIST", "PRICE", "MARKET", "STOCK"}
+
+
+def correct_typos(text: str, exchange: str = "DSE") -> dict[str, str]:
+    """
+    Tickers typed in capitals that are not listed but are one small typo away from exactly one
+    listed symbol ("ENVOYTEXT" -> "ENVOYTEX"). Only used when no symbol was found at all.
+    """
+    import difflib
+    reg = registry(exchange)
+    pool = sorted(reg.symbols)
+    out: dict[str, str] = {}
+    for m in _TOKEN_RE.finditer(text):
+        tok = m.group().strip("-")
+        if len(tok) < 4 or tok != tok.upper() or not tok.isalnum() or tok.isdigit():
+            continue
+        if tok in reg.symbols or tok in reg.indices or tok in COMMON_WORDS or tok in _NOT_TICKERS:
+            continue
+        scored = sorted(((difflib.SequenceMatcher(None, tok, s).ratio(), s) for s in pool
+                         if abs(len(s) - len(tok)) <= 2), reverse=True)[:2]
+        if not scored or scored[0][0] < 0.85:
+            continue
+        if len(scored) > 1 and scored[1][0] >= scored[0][0] - 0.03:
+            continue  # ambiguous: two symbols equally close
+        out[tok] = scored[0][1]
+    return out
+
+
 def extract_index(text: str, exchange: str = "DSE") -> str | None:
     reg = registry(exchange)
     upper = text.upper()

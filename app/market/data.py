@@ -1090,3 +1090,28 @@ def news(exchange: str, symbol: str | None = None, n: int = 10) -> list[dict]:
         FROM dse_md_news WHERE exchange = :ex{cond}
         ORDER BY id DESC LIMIT :n
     """, params)
+
+
+# Shareholding composition (stockdb directors_share_holding, as OMS quote / analysis pages)
+_HOLD_COLS = ("sponsor_director", "govt_share", "institute_share", "foreign_share", "public_share")
+
+
+def shareholding(symbol: str, n: int = 13) -> list[dict]:
+    """Monthly holding composition (% of shares), newest first. holding_date is 'DDMMYYYY'."""
+    return run_query("financial", f"""
+        SELECT holding_date, {", ".join(_HOLD_COLS)}
+        FROM directors_share_holding
+        WHERE symbol = :s AND holding_date ~ '^[0-9]{{8}}$'
+        ORDER BY TO_DATE(holding_date, 'DDMMYYYY') DESC, id DESC
+        LIMIT :n
+    """, {"s": symbol, "n": n})
+
+
+def shareholding_latest_all() -> list[dict]:
+    """Latest holding row per symbol."""
+    return run_query("financial", f"""
+        SELECT DISTINCT ON (symbol) symbol, holding_date, {", ".join(_HOLD_COLS)}
+        FROM directors_share_holding
+        WHERE holding_date ~ '^[0-9]{{8}}$'
+        ORDER BY symbol, TO_DATE(holding_date, 'DDMMYYYY') DESC, id DESC
+    """)

@@ -1414,6 +1414,124 @@ def status(it: Intent) -> ToolResult:
                       rows=[primary, other], data_type="market_status", narrate=False)
 
 
+# Shareholding
+_HOLDERS = (("sponsor_director", "Sponsor / Director"), ("govt_share", "Government"),
+            ("institute_share", "Institute"), ("foreign_share", "Foreign"), ("public_share", "Public"))
+
+
+def _hold_date(ddmmyyyy: str) -> md.datetime:
+    return md.datetime.strptime(ddmmyyyy, "%d%m%Y")
+
+
+def _pp(v) -> str:
+    """Change in percentage points, signed (coloured by the server)."""
+    return "-" if v is None else f"{fchg(round(v, 2))} pp"
+
+
+def shareholding(it: Intent) -> ToolResult:
+    info = _require_symbol(it.symbols[0], it.exchange)
+    s = info.symbol
+    rows = md.shareholding(s, 13)
+    if not rows:
+        raise ToolError(f"No shareholding disclosure found for **{s}**.")
+    latest, prev = rows[0], (rows[1] if len(rows) > 1 else None)
+    d0 = _hold_date(latest["holding_date"])
+    # Reference about 6 months back: the newest disclosure at least 170 days older than the latest.
+    six = next((r for r in rows if (d0 - _hold_date(r["holding_date"])).days >= 170), None)
+    fund = md.fundamentals(s) or {}
+    total = md._f(fund.get("total_share"))
+
+    def val(r, k):
+        return md._f(r.get(k)) if r else None
+
+    table = []
+    for k, label in _HOLDERS:
+        v = val(latest, k)
+        shares = f"{int(round(v / 100 * total)):,}" if v is not None and total else "-"
+        table.append([label, f"{fnum(v)}%", shares,
+                      _pp(v - val(prev, k)) if prev and val(prev, k) is not None and v is not None else "-",
+                      _pp(v - val(six, k)) if six and val(six, k) is not None and v is not None else "-"])
+    prev_lbl = _hold_date(prev["holding_date"]).strftime("%b %Y") if prev else "previous"
+    six_lbl = _hold_date(six["holding_date"]).strftime("%b %Y") if six else "6 months ago"
+
+    parts = [f"## {s} — shareholding",
+             f"_{info.company_name} · {info.sector} · as of {d0.strftime('%d %b %Y')} (latest monthly disclosure)_",
+             "",
+             md_table(["Holder", "% of shares", "Shares (approx.)", f"Change vs {prev_lbl}", f"Change vs {six_lbl}"],
+                      table)]
+    hist = rows[:12]
+    if len(hist) > 1:
+        parts.append("\n**Monthly history**\n\n" + md_table(
+            ["Month"] + [label for _, label in _HOLDERS],
+            [[_hold_date(r["holding_date"]).strftime("%b %Y")] + [f"{fnum(val(r, k))}%" for k, _ in _HOLDERS]
+             for r in hist]))
+
+    # Deterministic summary
+    summary = []
+    big_k, big_label = max(_HOLDERS, key=lambda h: val(latest, h[0]) or 0)
+    summary.append(f"Largest holder group: **{big_label}** with {fnum(val(latest, big_k))}% of shares.")
+    for ref, lbl in ((prev, prev_lbl), (six, six_lbl)):
+        if not ref:
+            continue
+        moves = [(label, val(latest, k) - val(ref, k)) for k, label in _HOLDERS
+                 if val(latest, k) is not None and val(ref, k) is not None and abs(val(latest, k) - val(ref, k)) >= 0.01]
+        if moves:
+            moves.sort(key=lambda m: -abs(m[1]))
+            summary.append(f"Since {lbl}: " + ", ".join(f"{label} {_pp(d)}" for label, d in moves) + ".")
+        else:
+            summary.append(f"No change in holding composition since {lbl}.")
+    if total:
+        summary.append(f"Total shares: {int(total):,}. Share counts are % × total shares, rounded.")
+    parts.append("\n**Summary**\n\n" + "\n".join(f"- {x}" for x in summary))
+
+    out_rows = [{"symbol": s, "holding_date": fdate(_hold_date(r["holding_date"]).strftime("%Y%m%d")),
+                 **{k: val(r, k) for k, _ in _HOLDERS}} for r in rows]
+    return ToolResult(title=f"{s} shareholding", markdown="\n".join(parts), facts={}, rows=out_rows,
+                      data_type="shareholding", symbol=s, symbols=[s], narrate=False)
+
+
+_HOLD_KIND_COL = {"foreign": "foreign_share", "institute": "institute_share", "sponsor": "sponsor_director",
+                  "govt": "govt_share", "public": "public_share"}
+
+
+def shareholding_rank(it: Intent) -> ToolResult:
+    kind = (it.kind or "foreign").replace("_low", "")
+    lowest = (it.kind or "").endswith("_low")
+    col = _HOLD_KIND_COL[kind]
+    label = dict(_HOLDERS)[col]
+    reg = sym.registry("DSE")
+    cutoff = md.datetime.strptime(md.days_ago(120), "%Y%m%d")
+    items = []
+    for r in md.shareholding_latest_all():
+        info = reg.symbols.get(r["symbol"])
+        if not info or info.board != "PUBLIC" or info.instrument == "MF":
+            continue
+        if it.sector and info.sector != it.sector:
+            continue
+        if _hold_date(r["holding_date"]) < cutoff or md._f(r.get(col)) is None:
+            continue
+        items.append((info, r))
+    if not items:
+        raise ToolError("No recent shareholding disclosures found.")
+    items.sort(key=lambda x: md._f(x[1][col]), reverse=not lowest)
+    top = items[:it.n]
+    title = f"{'Lowest' if lowest else 'Highest'} {label.lower()} holding" + (f" — {it.sector}" if it.sector else "")
+    md_text = "\n".join([
+        f"## {title}",
+        f"_Latest monthly disclosure per company (last 4 months); mutual funds excluded. {len(items)} companies compared._",
+        "",
+        md_table(["#", "Symbol", "Sector"] + [lbl for _, lbl in _HOLDERS] + ["As of"],
+                 [[str(i), info.symbol, info.sector]
+                  + [f"{fnum(md._f(r[k]))}%" for k, _ in _HOLDERS]
+                  + [_hold_date(r["holding_date"]).strftime("%b %Y")]
+                  for i, (info, r) in enumerate(top, 1)]),
+    ])
+    rows = [{"symbol": info.symbol, "sector": info.sector, "holding_date": r["holding_date"],
+             **{k: md._f(r[k]) for k, _ in _HOLDERS}} for info, r in top]
+    return ToolResult(title=title, markdown=md_text, facts={}, rows=rows, data_type="shareholding_rank",
+                      symbols=[info.symbol for info, _ in top[:5]], narrate=False)
+
+
 TOOLS = {
     "overview": market_overview,
     "movers": movers,
@@ -1434,10 +1552,12 @@ TOOLS = {
     "depth": market_depth,
     "bbo": bbo_quote,
     "arbitrage": arbitrage,
+    "shareholding": shareholding,
+    "shareholding_rank": shareholding_rank,
 }
 
 
-_PER_SYMBOL = {"dividend", "news", "intraday"}  # tools that describe one stock: repeat per symbol
+_PER_SYMBOL = {"dividend", "news", "intraday", "shareholding"}  # tools that describe one stock: repeat per symbol
 _DIVIDER = '\n\n<hr style="border:0;border-top:1px solid rgba(255,255,255,0.15);margin:18px 0">\n\n'
 
 
@@ -1467,8 +1587,14 @@ def _run_per_symbol(intent: Intent) -> ToolResult:
 def run_tool(intent: Intent) -> ToolResult:
     try:
         if intent.name in _PER_SYMBOL and len(intent.symbols) > 1:
-            return _run_per_symbol(intent)
-        return TOOLS[intent.name](intent)
+            result = _run_per_symbol(intent)
+        else:
+            result = TOOLS[intent.name](intent)
+        if intent.corrections:
+            note = "; ".join(f"**{typed}** is not a listed code, showing **{real}**"
+                             for typed, real in intent.corrections.items())
+            result.markdown = f"> ℹ️ {note}.\n\n" + result.markdown
+        return result
     except ToolError as exc:
         return ToolResult(title="Not found", markdown=str(exc), narrate=False, data_type="error")
     except LookupError as exc:

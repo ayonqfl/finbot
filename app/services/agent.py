@@ -95,7 +95,7 @@ Hi! I'm **finbot**, your Bangladesh stock market assistant. I answer from the OM
 - **Indices:** "DSEX trend last 3 months", "DS30"
 - **A stock:** "GP", "SQURPHARMA 6 month performance", "BATBC intraday", "compare GP and ROBI"
 - **News & status:** "latest news on BEXIMCO", "is the market open?"
-- **Fundamentals:** "EPS of GP last 4 quarters", "dividend history of BATBC", "companies with P/E below 10"
+- **Fundamentals:** "EPS of GP last 4 quarters", "dividend history of BATBC", "GP shareholding", "top foreign holding stocks", "companies with P/E below 10"
 
 Add "report" or "download" to any question to export the data as PDF/CSV."""
 
@@ -336,8 +336,8 @@ def _rows_for_llm(rows: list[dict]) -> str:
 
 
 _MARKET_HINT = re.compile(
-    r"\b(price|close|closing|open|ltp|turnover|volume|trade|traded|trades|gain|gainer|loser|index|dsex|ds30|"
-    r"board|session|chart|candle|market|movers?|circuit|news|ycp)\b", re.I)
+    r"\b(price|close|closing|open|ltp|turnover|volume|trade|traded|trades|gains?|gainers?|loo?sers?|"
+    r"decliners?|advancers?|index|dsex|ds30|board|session|chart|candle|market|movers?|circuit|news|ycp)\b", re.I)
 
 
 def _choose_datasource(message: str) -> str:

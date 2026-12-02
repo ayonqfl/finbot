@@ -30,6 +30,15 @@ class Intent:
     end: str | None = None
     period_label: str | None = None
     used_context: bool = False
+    corrections: dict = field(default_factory=dict)  # typed code -> listed symbol
+
+
+SHAREHOLDING_RE = (r"share ?holding|shareholder|holding (pattern|structure|composition|percent)|ownership|"
+                   r"who owns|\bsponsors?\b|\bdirectors?\b|\bgovt\b|government (share|holding)|"
+                   r"institut\w* (share|holding|investor|ownership)|foreign (share|holding|investor|ownership)|"
+                   r"public (share|holding)|\bholdings?\b")
+HOLDER_KINDS = (("foreign", r"foreign"), ("institute", r"institut"), ("sponsor", r"sponsor|director"),
+                ("govt", r"govt|government"), ("public", r"public"))
 
 
 def _has(text: str, *patterns: str) -> bool:
@@ -76,9 +85,9 @@ AGGREGATE_RE = r"\b(average|avg|mean|median|total|sum|cumulative|how many|number
 
 MOVER_KINDS = (
     ("gainers", (r"gainer", r"top gain", r"\bgain(ed|ing)? (the )?most", r"(biggest|highest|top|most) (gain|rise|increase)",
-                 r"\bup the most\b", r"\bwinners?\b", r"\brising\b")),
+                 r"\bup the most\b", r"\bwinners?\b", r"\bgaining (stocks|shares|companies)\b", r"\brising\b")),
     ("losers", (r"loser", r"decliner", r"\blos(t|ing) (the )?most", r"(biggest|highest|top|most) (loss|fall|drop|decline)",
-                r"\bdown the most\b", r"\bfall(en|ing)?\b", r"\bdropp?(ed|ing)?\b")),
+                r"\bdown the most\b", r"\blosing (stocks|shares|companies)\b", r"\bfall(en|ing)?\b", r"\bdropp?(ed|ing)?\b")),
     ("turnover", (r"turnover leader", r"top turnover", r"(highest|most|top|biggest) (turnover|value)",
                   r"\bturnover\b", r"\bvalue traded\b", r"most traded")),
     ("volume", (r"(highest|most|top|biggest) volume", r"\bvolume leader", r"\bvolume\b")),
@@ -241,12 +250,37 @@ def is_fundamental_question(text: str) -> bool:
     return _has(text.lower(), *FUNDAMENTAL_PATTERNS)
 
 
+# Common misspellings, fixed before any pattern runs ("top looser" -> "top loser").
+_SPELLING = (
+    (r"\bloo?s+ers?\b", lambda m: "losers" if m.group().endswith("s") else "loser"),
+    (r"\bloosing\b", "losing"),
+    (r"\bgain+[ae]rs?\b|\bgainers?s\b|\bgaine?rs?\b", "gainers"),
+    (r"\bturn ?ov[ae]r\b|\btunover\b|\bturnovr\b", "turnover"),
+    (r"\bvolumn?e?\b|\bvolum\b", "volume"),
+    (r"\bover ?veiw\b|\bover ?vew\b|\bovervie\b", "overview"),
+    (r"\bdecliners?s\b|\bdeclinner?s?\b", "decliners"),
+    (r"\bdivid[ae]nd?s?\b|\bdevidends?\b|\bdivedends?\b", "dividend"),
+    (r"\bsecter\b|\bsectr\b", "sector"),
+    (r"\bshare ?holdings?\b|\bshare ?holdng\b", "shareholding"),
+)
+
+
+def normalize_spelling(low: str) -> str:
+    for pat, rep in _SPELLING:
+        low = re.sub(pat, rep, low)
+    return low
+
+
 def route(message: str, context_symbols: list[str] | None = None) -> Intent | None:
     text = message.strip()
-    low = text.lower()
+    low = normalize_spelling(text.lower())
     exchange = parse_exchange(text)
 
     symbols = sym.extract_symbols(text, exchange)
+    corrections: dict[str, str] = {}
+    if not symbols:
+        corrections = sym.correct_typos(text, exchange)  # "ENVOYTEXT" -> ENVOYTEX
+        symbols = list(dict.fromkeys(corrections.values()))
     index = sym.extract_index(text, exchange)
     sector = sym.extract_sector(text, exchange)
     category = parse_category(text)
@@ -261,6 +295,17 @@ def route(message: str, context_symbols: list[str] | None = None) -> Intent | No
 
     base = dict(exchange=exchange, symbols=symbols, index=index, sector=sector, category=category,
                 n=n, days=days, date=date, used_context=used_context)
+    if corrections:
+        base["corrections"] = corrections
+
+    # Shareholding composition (sponsor/director, govt, institute, foreign, public)
+    if re.search(SHAREHOLDING_RE, low):
+        if symbols:
+            return Intent("shareholding", **base)
+        if re.search(r"\btop\b|highest|most|lowest|least|\bmax|\bmin|which|list|rank|largest|biggest|smallest", low):
+            kind = next((k for k, pat in HOLDER_KINDS if re.search(pat, low)), "foreign")
+            low_first = bool(re.search(r"lowest|least|\bmin|smallest", low))
+            return Intent("shareholding_rank", **{**base, "kind": kind + ("_low" if low_first else "")})
 
     # Dividends of a specific stock -> curated tool (safe date handling, Tk per share)
     if symbols and re.search(r"dividend|record date|\bagm\b|\bbonus\b|cash div|stock div", low) and \
